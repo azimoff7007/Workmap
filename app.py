@@ -12,7 +12,12 @@ import hashlib
 from flask import Flask, request, jsonify, render_template, session
 
 app = Flask(__name__, template_folder='templates', static_folder='static')
-app.secret_key = 'workmap_secure_session_key_secret_987654321'
+app.secret_key = os.environ.get('SECRET_KEY', 'workmap_secure_session_key_secret_987654321')
+# Keep users logged in across browser restarts (cookie lives 1 year)
+app.config['PERMANENT_SESSION_LIFETIME'] = datetime.timedelta(days=365)
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+if os.environ.get('RENDER'):
+    app.config['SESSION_COOKIE_SECURE'] = True
 
 DB_FILE = 'schedule_db.json'
 USERS_FILE = 'users_db.json'
@@ -74,12 +79,31 @@ if DATABASE_URL and psycopg2:
     except Exception as e:
         print(f"Error initializing PostgreSQL connection pool: {e}")
 
+if not db_pool:
+    print("WARNING: DATABASE_URL is not set - data is stored in local JSON files. "
+          "On Render free tier these files are wiped on every restart/redeploy, "
+          "so users, sessions and Verifix settings will be lost!")
+
 def get_db_connection():
     if db_pool:
-        try:
-            return db_pool.getconn()
-        except Exception as e:
-            print(f"Error getting connection from pool: {e}")
+        # Hosted Postgres (Neon/Supabase/Render) drops idle connections;
+        # validate the pooled connection and replace it if it is dead.
+        for _ in range(3):
+            try:
+                conn = db_pool.getconn()
+            except Exception as e:
+                print(f"Error getting connection from pool: {e}")
+                return None
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT 1;")
+                conn.rollback()
+                return conn
+            except Exception:
+                try:
+                    db_pool.putconn(conn, close=True)
+                except Exception:
+                    pass
     return None
 
 def release_db_connection(conn):
@@ -121,6 +145,7 @@ def read_users():
                     return row[0]
         except Exception as e:
             print(f"Error reading users from PostgreSQL: {e}")
+            raise  # never return {} here: a later write would wipe all users
         finally:
             release_db_connection(conn)
         return {}
@@ -168,6 +193,7 @@ def read_db():
                     return row[0]
         except Exception as e:
             print(f"Error reading schedule from PostgreSQL: {e}")
+            raise  # never return {} here: a later write would wipe all schedules
         finally:
             release_db_connection(conn)
         return {}
@@ -329,6 +355,11 @@ def get_current_user():
         return jsonify({"username": None}), 401
     users = read_users()
     user_val = users.get(username)
+    if user_val is None:
+        # Cookie points to a user that no longer exists in the DB
+        session.pop('username', None)
+        return jsonify({"username": None}), 401
+    session.permanent = True
     avatar = None
     verifix_url = "https://app.verifix.com"
     verifix_login = ""
@@ -362,6 +393,7 @@ def api_login():
         user_val = users[username]
         stored_hash = user_val["password"] if isinstance(user_val, dict) else user_val
         if stored_hash == hashed:
+            session.permanent = True
             session['username'] = username
             avatar = user_val.get("avatar") if isinstance(user_val, dict) else None
             return jsonify({"success": True, "avatar": avatar})
@@ -374,6 +406,7 @@ def api_login():
             "avatar": None
         }
         write_users(users)
+        session.permanent = True
         session['username'] = username
         return jsonify({"success": True, "registered": True, "avatar": None})
 
