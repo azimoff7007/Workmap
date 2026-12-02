@@ -908,6 +908,7 @@
           <div class="form-group" style="margin-bottom: 12px;">
             <label style="font-size: 11.5px; font-weight: 600; color: var(--muted); margin-bottom: 6px; display: block;">Пароль</label>
             <input type="password" id="settingsVerifixPassword" placeholder="Оставьте пустым, чтобы не менять" style="width: 100%; box-sizing: border-box; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg-input); color: var(--txt); outline: none; font-family: inherit; font-size: 13px;">
+            <button type="button" id="deleteVerifixPasswordBtn" style="display: none; margin-top: 8px; padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(248,113,113,0.4); background: rgba(248,113,113,0.08); color: #f87171; font-family: inherit; font-size: 12px; font-weight: 600; cursor: pointer;">Удалить пароль Verifix</button>
           </div>
 
           <!-- Bookmarklet: sync from the user's own signed-in Verifix tab -->
@@ -1533,6 +1534,33 @@
         });
       }
       
+      function setVerifixPasswordState(hasPassword) {
+        document.getElementById('settingsVerifixPassword').placeholder =
+          hasPassword ? '•••••••• (Сохранен)' : 'Не сохранён (для закладки не нужен)';
+        document.getElementById('deleteVerifixPasswordBtn').style.display = hasPassword ? 'inline-block' : 'none';
+      }
+
+      document.getElementById('deleteVerifixPasswordBtn').addEventListener('click', async () => {
+        if (!confirm('Удалить сохранённый пароль Verifix из WorkMap? Синхронизация закладкой продолжит работать.')) return;
+        try {
+          const res = await fetch('/api/update-profile', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ verifix_password: '' })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data.success) {
+            document.getElementById('settingsVerifixPassword').value = '';
+            setVerifixPasswordState(false);
+            showToast('Пароль Verifix удалён');
+          } else {
+            showToast(data.message || 'Не удалось удалить пароль');
+          }
+        } catch (err) {
+          showToast('Сетевая ошибка');
+        }
+      });
+
       // Data sent by the bookmarklet while the user was logged out: finish it now
       function resumePendingVerifixImport() {
         if (!sessionStorage.getItem('pendingVerifixImport')) return false;
@@ -1552,11 +1580,14 @@
 const WM=__WM__,HINT=__HINT__;
 if(location.origin===WM){alert('Эту закладку нужно нажимать на сайте Verifix, где вы вошли в свой аккаунт.');return;}
 const now=new Date(),def=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0');
-const ans=prompt('WorkMap: за какой месяц взять приходы и уходы из Verifix? (ГГГГ-ММ)',def);
+const ans=prompt('WorkMap: какой месяц взять из Verifix?\n\n'+def+'  — весь месяц\n'+def+' 1-15  — только числа с 1 по 15\n'+def+' 20  — только 20-е число',def);
 if(!ans)return;
-const mm=/^(\d{4})-(\d{1,2})$/.exec(ans.trim());
-if(!mm){alert('Неверный формат месяца. Пример: '+def);return;}
-const y=+mm[1],mo=+mm[2],n=new Date(y,mo,0).getDate(),ym=y+'-'+String(mo).padStart(2,'0');
+const mm=/^(\d{4})-(\d{1,2})(?:\s+(\d{1,2})(?:\s*-\s*(\d{1,2}))?)?$/.exec(ans.trim());
+if(!mm||+mm[2]<1||+mm[2]>12){alert('Неверный формат. Примеры: '+def+'   или   '+def+' 1-15');return;}
+const y=+mm[1],mo=+mm[2],last=new Date(y,mo,0).getDate(),ym=y+'-'+String(mo).padStart(2,'0');
+const d1=mm[3]?Math.max(1,+mm[3]):1,d2=mm[4]?Math.min(last,+mm[4]):(mm[3]?d1:last);
+if(d1>d2||d1>last){alert('Неверный диапазон чисел: '+ans);return;}
+const n=d2-d1+1;
 const box=document.createElement('div');
 box.style.cssText='position:fixed;z-index:2147483647;top:16px;right:16px;max-width:360px;padding:14px 18px;background:#111827;color:#fff;font:14px/1.4 system-ui,sans-serif;border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.45)';
 document.body.appendChild(box);
@@ -1577,9 +1608,9 @@ return Array.isArray(j.data)?j.data:[];
 const all={};
 try{
 let done=0;
-for(let s=1;s<=n;s+=4){
+for(let s=d1;s<=d2;s+=4){
 const batch=[];
-for(let d=s;d<s+4&&d<=n;d++)batch.push(getDay(d).then(rows=>{all[d]=rows;done++;say('загружаю '+done+' из '+n+' дней…');}));
+for(let d=s;d<s+4&&d<=d2;d++)batch.push(getDay(d).then(rows=>{all[d]=rows;done++;say('загружаю '+done+' из '+n+' дней…');}));
 await Promise.all(batch);
 }
 }catch(e){
@@ -1602,13 +1633,13 @@ if(!names[k]){fail('импорт отменён');return;}
 chosen=names[k];localStorage.setItem('workmapEmployee',chosen);
 }
 const days={};let used='';
-for(let d=1;d<=n;d++){
+for(let d=d1;d<=d2;d++){
 const row=pick(all[d]);
 if(!row)continue;
 const k=hm(row[1]),o=hm(row[2]);
 if(k||o){days[d]={keldi:k,ketdi:o};used=nameOf(row);}
 }
-if(!Object.keys(days).length){if(chosen)localStorage.removeItem('workmapEmployee');fail('в Verifix нет отметок за '+ym+'.');return;}
+if(!Object.keys(days).length){if(chosen)localStorage.removeItem('workmapEmployee');fail('в Verifix нет отметок за '+ym+(n<last?' (числа '+d1+'–'+d2+')':'')+'.');return;}
 say('отправляю '+Object.keys(days).length+' дней в WorkMap…');
 location.href=WM+'/verifix-import#'+encodeURIComponent(JSON.stringify({ym:ym,days:days,employee:chosen||used}));
 })();void 0`;
@@ -1628,11 +1659,7 @@ location.href=WM+'/verifix-import#'+encodeURIComponent(JSON.stringify({ym:ym,day
               // Load Verifix settings
               document.getElementById('settingsVerifixUrl').value = data.verifix_url || 'https://app.verifix.com';
               document.getElementById('settingsVerifixLogin').value = data.verifix_login || '';
-              if (data.verifix_has_password) {
-                document.getElementById('settingsVerifixPassword').placeholder = '•••••••• (Сохранен)';
-              } else {
-                document.getElementById('settingsVerifixPassword').placeholder = 'Введите пароль';
-              }
+              setVerifixPasswordState(!!data.verifix_has_password);
               setupVerifixBookmarklet(data);
               if (resumePendingVerifixImport()) return true;
 
@@ -1765,7 +1792,7 @@ location.href=WM+'/verifix-import#'+encodeURIComponent(JSON.stringify({ym:ym,day
             settingsNewPassword.value = "";
             settingsConfirmPassword.value = "";
             document.getElementById('settingsVerifixPassword').value = "";
-            
+
             applyLanguage();
           } else {
             settingsError.textContent = data.message || "Ошибка обновления настроек";
@@ -1893,58 +1920,20 @@ location.href=WM+'/verifix-import#'+encodeURIComponent(JSON.stringify({ym:ym,day
       document.getElementById('fillSaturdaysBtn').addEventListener('click', () => fillStandardTimes('saturday', '09:00', '17:00'));
       document.getElementById('clearAllBtn').addEventListener('click', clearAllTimes);
       
-      // Verifix Sync Listener
+      // Verifix Import: Verifix requires reCAPTCHA for server logins, so the button
+      // opens Verifix in another tab; there the user presses the
+      // "Отправить в WorkMap" bookmark (Настройки → Интеграция с Verifix).
       const verifixSyncBtn = document.getElementById('verifixSyncBtn');
       if (verifixSyncBtn) {
-        verifixSyncBtn.addEventListener('click', async () => {
-          const ym = `${yearSelect.value}-${monthSelect.value}`;
-          const verifixSyncIcon = document.getElementById('verifixSyncIcon');
-          
-          verifixSyncBtn.disabled = true;
-          verifixSyncBtn.style.opacity = '0.7';
-          if (verifixSyncIcon) {
-            verifixSyncIcon.style.animation = 'spin 1s linear infinite';
-          }
-          
-          if (!document.getElementById('spinAnimation')) {
-            const style = document.createElement('style');
-            style.id = 'spinAnimation';
-            style.innerHTML = `@keyframes spin { 100% { transform: rotate(360deg); } }`;
-            document.head.appendChild(style);
-          }
-          
-          try {
-            const res = await fetch('/api/verifix/sync', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ year_month: ym })
-            });
-            const data = await res.json();
-            
-            if (res.ok && data.success) {
-              showToast(data.message);
-              await loadMonthData();
-            } else {
-              const vxMsg = data.message || data.error || "Ошибка синхронизации с Verifix";
-              if (/проверк[уи] безопасности/i.test(vxMsg)) {
-                showToast("Verifix требует проверку безопасности и не пускает сервер. Используйте закладку «Отправить в WorkMap»: Настройки → Интеграция с Verifix.");
-              } else {
-                showToast(vxMsg);
-              }
-            }
-          } catch (err) {
-            console.error("Verifix sync failed", err);
-            showToast("Сетевая ошибка при синхронизации!");
-          } finally {
-            verifixSyncBtn.disabled = false;
-            verifixSyncBtn.style.opacity = '1';
-            if (verifixSyncIcon) {
-              verifixSyncIcon.style.animation = 'none';
-            }
-          }
+        verifixSyncBtn.addEventListener('click', () => {
+          let url = (document.getElementById('settingsVerifixUrl').value || '').trim() || 'https://app.verifix.com';
+          if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+          const tab = window.open(url, 'verifix');
+          if (tab) tab.focus();
+          showToast("Verifix открыт в новой вкладке. Войдите в аккаунт и нажмите закладку «Отправить в WorkMap». Нет закладки? Настройки → Интеграция с Verifix.", 9000);
         });
       }
-      
+
       // Report file import (Excel/CSV exported from Verifix)
       const reportImportBtn = document.getElementById('reportImportBtn');
       const reportFileInput = document.getElementById('reportFileInput');
@@ -2193,12 +2182,14 @@ location.href=WM+'/verifix-import#'+encodeURIComponent(JSON.stringify({ym:ym,day
       }
     }
     
-    function showToast(msg) {
+    let toastTimer = null;
+    function showToast(msg, ms = 3000) {
       toast.textContent = msg;
       toast.classList.add('show');
-      setTimeout(() => {
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
         toast.classList.remove('show');
-      }, 3000);
+      }, ms);
     }
     
     function cleanAndParseFloat(val) {
@@ -2326,8 +2317,10 @@ location.href=WM+'/verifix-import#'+encodeURIComponent(JSON.stringify({ym:ym,day
         
         tr.querySelector('.set-std-row-btn').addEventListener('click', () => {
           if (isSunday) {
-            arrivalInput.value = '';
-            departureInput.value = '';
+            // Sunday is a day off (plan 0), but sometimes people work:
+            // fill the standard weekday hours, they all count as overtime
+            arrivalInput.value = isOldScheduleActive() ? '08:00' : '09:00';
+            departureInput.value = '18:00';
             planInput.value = 0;
           } else if (isSaturday) {
             arrivalInput.value = '09:00';

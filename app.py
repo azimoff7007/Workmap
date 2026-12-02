@@ -582,7 +582,12 @@ def update_profile():
     if verifix_login_sent:
         users[target_username]["verifix_login"] = data.get('verifix_login', '').strip()
     if verifix_password_sent:
-        users[target_username]["verifix_password"] = data.get('verifix_password', '')
+        new_vx_password = data.get('verifix_password') or ''
+        if new_vx_password:
+            users[target_username]["verifix_password"] = new_vx_password
+        else:
+            # Empty value = delete the stored Verifix password completely
+            users[target_username].pop("verifix_password", None)
         
     # Save databases if anything changed
     if something_changed:
