@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <title>WorkMap — импорт из Verifix</title>
+  <style>
+    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+           background: #0b0f17; color: #e5e7eb; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+    .card { width: min(440px, 90vw); padding: 32px; border-radius: 18px; background: #111827;
+            border: 1px solid #1f2937; text-align: center; }
+    h1 { margin: 0 0 18px; font-size: 26px; }
+    h1 span { color: #fbb24f; }
+    p { margin: 0 0 20px; line-height: 1.5; color: #9ca3af; }
+    p.ok { color: #34d399; }
+    p.err { color: #f87171; }
+    a.btn { display: none; padding: 11px 22px; border-radius: 10px; background: #fbb24f; color: #111827;
+            font-weight: 700; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Work<span>Map</span></h1>
+    <p id="msg">Сохраняю данные из Verifix…</p>
+    <a id="back" class="btn" href="/">Открыть WorkMap</a>
+  </div>
+  <script>
+    (async () => {
+      const msg = document.getElementById('msg');
+      const back = document.getElementById('back');
+      const finish = (text, ok, href) => {
+        msg.textContent = text;
+        msg.className = ok ? 'ok' : 'err';
+        if (href) back.href = href;
+        back.style.display = 'inline-block';
+      };
+
+      let payload = null;
+      try {
+        if (location.hash.length > 1) payload = JSON.parse(decodeURIComponent(location.hash.slice(1)));
+      } catch (e) { /* handled below */ }
+      // Remove the data from the address bar / history
+      history.replaceState(null, '', location.pathname);
+      if (!payload) {
+        payload = JSON.parse(sessionStorage.getItem('pendingVerifixImport') || 'null');
+      }
+      if (!payload || !payload.ym || !payload.days) {
+        finish('Нет данных для импорта. Откройте Verifix и нажмите закладку «Отправить в WorkMap».', false);
+        return;
+      }
+
+      try {
+        const res = await fetch('/api/verifix/import-days', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          // Keep the data: index.html sends it right after login
+          sessionStorage.setItem('pendingVerifixImport', JSON.stringify(payload));
+          finish('Войдите в WorkMap — данные из Verifix сохранятся сразу после входа.', false, '/');
+          back.textContent = 'Войти в WorkMap';
+          return;
+        }
+        sessionStorage.removeItem('pendingVerifixImport');
+        if (res.ok && data.success) {
+          const href = '/?date=' + encodeURIComponent(data.ym || payload.ym);
+          finish(data.message, true, href);
+          setTimeout(() => { location.href = href; }, 2000);
+        } else {
+          finish(data.message || 'Ошибка импорта', false);
+        }
+      } catch (err) {
+        finish('Сетевая ошибка: ' + err.message, false);
+      }
+    })();
+  </script>
+</body>
+</html>

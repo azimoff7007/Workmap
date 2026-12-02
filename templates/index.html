@@ -909,6 +909,16 @@
             <label style="font-size: 11.5px; font-weight: 600; color: var(--muted); margin-bottom: 6px; display: block;">Пароль</label>
             <input type="password" id="settingsVerifixPassword" placeholder="Оставьте пустым, чтобы не менять" style="width: 100%; box-sizing: border-box; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg-input); color: var(--txt); outline: none; font-family: inherit; font-size: 13px;">
           </div>
+
+          <!-- Bookmarklet: sync from the user's own signed-in Verifix tab -->
+          <div style="margin-bottom: 12px; padding: 12px; border-radius: 10px; border: 1px dashed var(--line); background: rgba(255,255,255,0.02);">
+            <div style="font-size: 12.5px; font-weight: 700; color: var(--txt); margin-bottom: 6px;">Синхронизация закладкой</div>
+            <div style="font-size: 11.5px; line-height: 1.5; color: var(--muted); margin-bottom: 10px;">
+              Verifix теперь не пускает сервер по паролю (проверка reCAPTCHA). Перетащите кнопку ниже на панель закладок браузера
+              (Ctrl+Shift+B — показать панель). Затем откройте Verifix, где вы вошли в свой аккаунт, и нажмите закладку — время за месяц попадёт в WorkMap.
+            </div>
+            <a id="verifixBookmarklet" href="#" draggable="true" onclick="event.preventDefault(); showToast('Перетащите эту кнопку на панель закладок, а нажимайте её на сайте Verifix');" style="display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 8px; background: var(--amber); color: #111827; font-size: 12.5px; font-weight: 700; text-decoration: none; cursor: grab;">⇪ Отправить в WorkMap</a>
+          </div>
         </div>
 
         <!-- Change Password Accordion Trigger -->
@@ -1207,6 +1217,11 @@
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" id="verifixSyncIcon"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
               <span>Импорт из Verifix</span>
             </button>
+            <button class="btn btn-success" id="reportImportBtn" title="Загрузить отчёт, выгруженный из Verifix (.xlsx или .csv)" style="padding: 6px 12px; font-size: 12px; display: inline-flex; align-items: center; gap: 6px;">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              <span>Загрузить отчёт</span>
+            </button>
+            <input type="file" id="reportFileInput" accept=".xlsx,.xlsm,.csv" style="display: none;">
             <button class="btn btn-secondary" id="fillWeekdaysBtn" style="padding: 6px 12px; font-size: 12px;">Заполнить будни (09:00 - 18:00)</button>
             <button class="btn btn-secondary" id="fillSaturdaysBtn" style="padding: 6px 12px; font-size: 12px;">Заполнить субботы (09:00 - 17:00)</button>
             <button class="btn btn-secondary" id="clearAllBtn" style="padding: 6px 12px; font-size: 12px;">Удалить все заполненные</button>
@@ -1518,6 +1533,89 @@
         });
       }
       
+      // Data sent by the bookmarklet while the user was logged out: finish it now
+      function resumePendingVerifixImport() {
+        if (!sessionStorage.getItem('pendingVerifixImport')) return false;
+        location.href = '/verifix-import';
+        return true;
+      }
+
+      // Builds the "Отправить в WorkMap" bookmarklet. It runs on the Verifix page,
+      // in the user's own signed-in session, reads the month's arrival/departure
+      // times with the same request the server sync used, and opens
+      // /verifix-import with the data in the URL fragment (never sent to a server).
+      function setupVerifixBookmarklet(user) {
+        const link = document.getElementById('verifixBookmarklet');
+        if (!link) return;
+        const hint = (user && (user.verifix_employee || (user.verifix_login || '').split('@')[0])) || '';
+        const src = String.raw`(async()=>{
+const WM=__WM__,HINT=__HINT__;
+if(location.origin===WM){alert('Эту закладку нужно нажимать на сайте Verifix, где вы вошли в свой аккаунт.');return;}
+const now=new Date(),def=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0');
+const ans=prompt('WorkMap: за какой месяц взять приходы и уходы из Verifix? (ГГГГ-ММ)',def);
+if(!ans)return;
+const mm=/^(\d{4})-(\d{1,2})$/.exec(ans.trim());
+if(!mm){alert('Неверный формат месяца. Пример: '+def);return;}
+const y=+mm[1],mo=+mm[2],n=new Date(y,mo,0).getDate(),ym=y+'-'+String(mo).padStart(2,'0');
+const box=document.createElement('div');
+box.style.cssText='position:fixed;z-index:2147483647;top:16px;right:16px;max-width:360px;padding:14px 18px;background:#111827;color:#fff;font:14px/1.4 system-ui,sans-serif;border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.45)';
+document.body.appendChild(box);
+const say=t=>{box.textContent='WorkMap: '+t;};
+const fail=t=>{say(t);setTimeout(()=>box.remove(),8000);};
+const hm=v=>{const r=/(\d{1,2}):(\d{2})/.exec(v==null?'':String(v));return r?r[1].padStart(2,'0')+':'+r[2]:'';};
+const parts=String(HINT).toLowerCase().split(/[^0-9a-zа-яё]+/).filter(p=>p.length>2);
+let chosen=localStorage.getItem('workmapEmployee')||'';
+const getDay=async d=>{
+const ds=String(d).padStart(2,'0')+'.'+String(mo).padStart(2,'0')+'.'+y;
+const r=await fetch(location.origin+'/b/vhr/intro/dashboard:table',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json; charset=UTF-8','X-Requested-With':'XMLHttpRequest'},body:JSON.stringify({p:{column:['name','input_time','output_time','begin_time','kind_name'],filter:[],sort:['name'],offset:0,limit:500},d:{division_id:[],job_id:[],schedule_id:[],rank_id:[],location_id:[],fte_id:[],date:ds}})});
+const txt=await r.text();
+if(r.status===401||r.status===403)throw new Error('auth');
+if(!r.ok)throw new Error('Verifix ответил '+r.status+': '+txt.slice(0,150));
+let j;try{j=JSON.parse(txt);}catch(e){throw new Error('auth');}
+return Array.isArray(j.data)?j.data:[];
+};
+const all={};
+try{
+let done=0;
+for(let s=1;s<=n;s+=4){
+const batch=[];
+for(let d=s;d<s+4&&d<=n;d++)batch.push(getDay(d).then(rows=>{all[d]=rows;done++;say('загружаю '+done+' из '+n+' дней…');}));
+await Promise.all(batch);
+}
+}catch(e){
+fail(e.message==='auth'?'Verifix не отдал данные — вы не вошли. Войдите в Verifix и нажмите закладку снова.':'ошибка: '+e.message);
+return;
+}
+const nameOf=r=>String(r[0]==null?'':r[0]).trim();
+const pick=rows=>{
+if(!rows||!rows.length)return null;
+if(chosen)return rows.find(r=>nameOf(r)===chosen)||null;
+if(rows.length===1)return rows[0];
+if(parts.length){const h=rows.filter(r=>parts.every(p=>nameOf(r).toLowerCase().includes(p)));if(h.length===1)return h[0];}
+return undefined;
+};
+if(!chosen&&Object.values(all).some(rows=>pick(rows)===undefined)){
+const names=[...new Set(Object.values(all).flat().map(nameOf).filter(Boolean))].sort();
+const a=prompt('WorkMap: в Verifix видно несколько сотрудников. Введите свой номер:\n\n'+names.map((x,i)=>(i+1)+'. '+x).join('\n'));
+const k=parseInt(a,10)-1;
+if(!names[k]){fail('импорт отменён');return;}
+chosen=names[k];localStorage.setItem('workmapEmployee',chosen);
+}
+const days={};let used='';
+for(let d=1;d<=n;d++){
+const row=pick(all[d]);
+if(!row)continue;
+const k=hm(row[1]),o=hm(row[2]);
+if(k||o){days[d]={keldi:k,ketdi:o};used=nameOf(row);}
+}
+if(!Object.keys(days).length){if(chosen)localStorage.removeItem('workmapEmployee');fail('в Verifix нет отметок за '+ym+'.');return;}
+say('отправляю '+Object.keys(days).length+' дней в WorkMap…');
+location.href=WM+'/verifix-import#'+encodeURIComponent(JSON.stringify({ym:ym,days:days,employee:chosen||used}));
+})();void 0`;
+        const code = src.replace('__WM__', JSON.stringify(location.origin)).replace('__HINT__', JSON.stringify(hint));
+        link.href = 'javascript:' + encodeURIComponent(code);
+      }
+
       async function checkAuth() {
         try {
           const res = await fetch('/api/user');
@@ -1535,7 +1633,9 @@
               } else {
                 document.getElementById('settingsVerifixPassword').placeholder = 'Введите пароль';
               }
-              
+              setupVerifixBookmarklet(data);
+              if (resumePendingVerifixImport()) return true;
+
               loginOverlay.style.display = 'none';
               return true;
             }
@@ -1575,7 +1675,10 @@
             // Clean inputs
             loginUsernameInput.value = "";
             loginPasswordInput.value = "";
-            
+
+            if (resumePendingVerifixImport()) return;
+            fetch('/api/user').then(r => r.ok ? r.json() : null).then(u => { if (u) setupVerifixBookmarklet(u); }).catch(() => {});
+
             // Initial load
             applyLanguage();
             loadMonthData();
@@ -1822,7 +1925,12 @@
               showToast(data.message);
               await loadMonthData();
             } else {
-              showToast(data.message || data.error || "Ошибка синхронизации с Verifix");
+              const vxMsg = data.message || data.error || "Ошибка синхронизации с Verifix";
+              if (/проверк[уи] безопасности/i.test(vxMsg)) {
+                showToast("Verifix требует проверку безопасности и не пускает сервер. Используйте закладку «Отправить в WorkMap»: Настройки → Интеграция с Verifix.");
+              } else {
+                showToast(vxMsg);
+              }
             }
           } catch (err) {
             console.error("Verifix sync failed", err);
@@ -1837,6 +1945,54 @@
         });
       }
       
+      // Report file import (Excel/CSV exported from Verifix)
+      const reportImportBtn = document.getElementById('reportImportBtn');
+      const reportFileInput = document.getElementById('reportFileInput');
+      if (reportImportBtn && reportFileInput) {
+        reportImportBtn.addEventListener('click', () => reportFileInput.click());
+
+        const uploadReport = async (file, employee) => {
+          const form = new FormData();
+          form.append('file', file);
+          if (employee) form.append('employee', employee);
+          const res = await fetch('/api/import-report', { method: 'POST', body: form });
+          return { res, data: await res.json().catch(() => ({})) };
+        };
+
+        reportFileInput.addEventListener('change', async () => {
+          const file = reportFileInput.files[0];
+          if (!file) return;
+          reportImportBtn.disabled = true;
+          reportImportBtn.style.opacity = '0.7';
+          try {
+            let { res, data } = await uploadReport(file);
+            if (data.need_employee && Array.isArray(data.employees)) {
+              const list = data.employees.map((n, i) => `${i + 1}. ${n}`).join('\n');
+              const answer = prompt(`В отчёте несколько сотрудников. Введите свой номер:\n\n${list}`);
+              const idx = parseInt(answer, 10) - 1;
+              if (!answer || isNaN(idx) || !data.employees[idx]) {
+                showToast("Импорт отменён");
+                return;
+              }
+              ({ res, data } = await uploadReport(file, data.employees[idx]));
+            }
+            if (res.ok && data.success) {
+              showToast(data.message);
+              await loadMonthData();
+            } else {
+              showToast(data.message || "Ошибка импорта отчёта");
+            }
+          } catch (err) {
+            console.error("Report import failed", err);
+            showToast("Сетевая ошибка при загрузке отчёта!");
+          } finally {
+            reportFileInput.value = '';
+            reportImportBtn.disabled = false;
+            reportImportBtn.style.opacity = '1';
+          }
+        });
+      }
+
       // Verifix Accordion Listeners
       let isVerifixExpanded = false;
       const verifixSettingsTrigger = document.getElementById('verifixSettingsTrigger');
